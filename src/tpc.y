@@ -1,0 +1,332 @@
+%debug
+
+%{
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+#include "tree.h"
+
+int yylex(void);
+void yyerror(Node** tree, char* msg);
+
+extern int lineno;
+extern int colno;
+extern int prevcolno;
+extern FILE *yyin;
+
+Value to_int(int n);
+Value to_str(char* str);
+%}
+
+%union {
+    Node *node;
+    char ident[64];
+    char* carac;
+    int num;
+}
+
+%parse-param {Node** tree}
+
+%nonassoc LOWER_THAN_ELSE
+%nonassoc ELSE
+
+%type <node> Prog DeclVars Declarateurs DeclFoncts DeclFonct EnTeteFonct Parametres ListTypVar Corps SuiteInstr Instr Exp TB FB M E T F LValue ListExp Arguments
+
+%type <key_word> IF WHILE RETURN ELSE STATIC
+%type <ident> TYPE VOID AND OR EQ ORDER ADDSUB DIVSTAR IDENT
+%type <carac> CHARACTER
+%type <num> NUM
+
+%token IF WHILE RETURN ELSE TYPE VOID AND OR EQ ORDER ADDSUB DIVSTAR CHARACTER IDENT NUM STATIC
+%start Prog
+%expect 2
+%%
+Prog:
+        DeclVars DeclFoncts {
+        Node* prog = makeNode(Prog);
+        addChild(prog, $1);
+        addChild(prog, $2);
+        *tree = prog;
+    }
+  | DeclFoncts {
+        Node* prog = makeNode(Prog);
+        addChild(prog, $1);
+        *tree = prog;
+    };
+
+DeclVars:
+      DeclVars STATIC TYPE Declarateurs ';' {
+        Node* t = makeNodeWithValue(to_str($3), StaticType);
+        addChild(t, $4);
+        addChild($1, t);
+      }
+    | DeclVars TYPE Declarateurs ';' {
+        Node* t = makeNodeWithValue(to_str($2), Type);
+        addChild(t, $3);
+        addChild($1, t);
+      }
+    | {
+        $$ = makeNode(DeclVars);
+      };
+
+Declarateurs:
+      Declarateurs ',' IDENT {
+        addSibling($$, makeNodeWithValue(to_str($3), Ident));
+      }
+    | IDENT {
+        $$ = makeNodeWithValue(to_str($1), Ident);
+      };
+
+DeclFoncts:
+      DeclFoncts DeclFonct {
+        $$ = $1;
+        Node* node = makeNode(DeclFonct);
+        addChild(node, $2);
+        addChild($$, node);
+      }
+    | DeclFonct {
+        $$ = makeNode(DeclFoncts);
+        addChild($$, makeNode(DeclFonct));
+        addChild(FIRSTCHILD($$), $1);
+      };
+
+DeclFonct:
+      EnTeteFonct Corps {
+        $$ = makeNode(EnTeteFonct);
+        addChild($$, $1);
+        addSibling($$, $2);
+      };
+
+EnTeteFonct:
+      TYPE IDENT '(' Parametres ')' {
+        $$ = makeNodeWithValue(to_str($1), Type);
+        addSibling($$, makeNodeWithValue(to_str($2), Ident));
+        addSibling($$, $4);
+      }
+    | VOID IDENT '(' Parametres ')' {
+        $$ = makeNodeWithValue(to_str($1), Void);
+        addSibling($$, makeNodeWithValue(to_str($2), Ident));
+        addSibling($$, $4);
+      };
+
+Parametres:
+      VOID {
+        $$ = makeNodeWithValue(to_str($1), Void);
+      }
+    | ListTypVar {
+        $$ = makeNode(ListTypVar);
+        addChild($$, $1);
+      }
+    | {
+        $$ = makeNode(NoParametres);
+      };
+
+ListTypVar:
+      ListTypVar ',' TYPE IDENT {
+        $$ = $1;
+        Node* t = makeNodeWithValue(to_str($3), Type);
+        addChild(t, makeNodeWithValue(to_str($4), Ident));
+        addSibling($$, t);
+      }
+    | TYPE IDENT {
+        $$ = makeNodeWithValue(to_str($1), Type);
+        addChild($$, makeNodeWithValue(to_str($2), Ident));
+      };
+
+Corps: '{' DeclVars SuiteInstr '}' {
+    $$ = makeNode(Corps);
+    addChild($$, $2);
+    addSibling($2, $3);
+};
+
+SuiteInstr:
+      SuiteInstr Instr {
+        $$ = $1;
+        addChild($$, $2);
+      }
+    | {
+        $$ = makeNode(SuiteInstr);
+      };
+
+Instr:
+      LValue '=' Exp ';' {
+        $$ = makeNodeWithValue(to_str("="), Assignation);
+        addChild($$, $1);
+        addSibling(FIRSTCHILD($$), $3);
+      }
+    | IF '(' Exp ')' Instr %prec LOWER_THAN_ELSE {
+        $$ = makeNode(If);
+        addChild($$, $3);
+        addSibling($3, $5);
+        addChild($$, makeNode(EmptyInstr));
+      }
+    | IF '(' Exp ')' Instr ELSE Instr {
+        $$ = makeNode(If);
+        addChild($$, $3);
+        addSibling($3, $5);
+        Node* e = makeNode(Else);
+        addChild($$, e);
+        addChild(e, $7);
+      }
+    | WHILE '(' Exp ')' Instr {
+        $$ = makeNode(While);
+        addChild($$, $3);
+        addChild($$, $5);
+      }
+    | IDENT '(' Arguments ')' ';' {
+        $$ = makeNodeWithValue(to_str($1), Ident);
+        addChild($$, $3);
+      }
+    | RETURN Exp ';' {
+        $$ = makeNode(Return);
+        addChild($$, $2);
+      }
+    | RETURN ';' {
+        $$ = makeNode(Return);
+      }
+    | '{' SuiteInstr '}' {
+        $$ = $2;
+      }
+    | ';' {
+        $$ = makeNode(EmptyInstr);
+      };
+
+Exp:
+      Exp OR TB {
+        Node* n = makeNode(Or);
+        addChild(n, $1);
+        addChild(n, $3);
+        $$ = n;
+      }
+    | TB {
+        $$ = $1;
+      };
+
+TB:
+      TB AND FB {
+        Node* n = makeNode(And);
+        addChild(n, $1);
+        addChild(n, $3);
+        $$ = n;
+      }
+    | FB {
+        $$ = $1;
+      };
+
+FB:
+      FB EQ M {
+        Node* n = makeNodeWithValue(to_str($2), Eq);
+        addChild(n, $1);
+        addChild(n, $3);
+        $$ = n;
+      }
+    | M {
+        $$ = $1;
+      };
+
+M:
+      M ORDER E {
+        Node* n = makeNodeWithValue(to_str($2), Order);
+        addChild(n, $1);
+        addChild(n, $3);
+        $$ = n;
+      }
+    | E {
+        $$ = $1;
+      };
+
+E:
+      E ADDSUB T {
+        Node* n = makeNodeWithValue(to_str($2), AddSub);
+        addChild(n, $1);
+        addChild(n, $3);
+        $$ = n;
+      }
+    | T {
+        $$ = $1;
+      };
+
+T:
+      T DIVSTAR F {
+        Node* n = makeNodeWithValue(to_str($2), DivStar);
+        addChild(n, $1);
+        addChild(n, $3);
+        $$ = n;
+      }
+    | F {
+        $$ = $1;
+      };
+
+F:
+      ADDSUB F {
+        $$ = makeNodeWithValue(to_str($1), AddSub);
+        addChild($$, $2);
+      }
+    | '!' F {
+        $$ = makeNodeWithValue(to_str("!"), Negation);
+        addChild($$, $2);
+      }
+    | '(' Exp ')' {
+        $$ = $2;
+      }
+    | NUM {
+        $$ = makeNodeWithValue(to_int($1), Num);
+      }
+    | CHARACTER {
+        $$ = makeNodeWithValue(to_str($1), Character);
+      }
+    | LValue {
+        $$ = $1;
+      }
+    | IDENT '(' Arguments ')' {
+        $$ = makeNodeWithValue(to_str($1), Ident);
+        addChild($$, $3);
+      };
+
+LValue:
+      IDENT {
+        $$ = makeNodeWithValue(to_str($1), Ident);
+      };
+
+Arguments:
+      ListExp {
+        $$ = makeNode(ListExp);
+        addChild($$, $1);
+      }
+    | {
+        $$ = makeNode(NoParametres);
+      };
+
+ListExp:
+      ListExp ',' Exp {
+        $$ = $1;
+        addSibling($$, $3);
+      }
+    | Exp {
+        $$ = $1;
+      };
+%%
+
+Value to_str(char* val) {
+    if (strlen(val) >= IDENT_LEN) {
+        yyerror(NULL, "identifier too long");
+        exit(1);
+    }
+    Value v;
+    strcpy(v.ident, val);
+    return v;
+}
+
+Value to_int(int n) {
+    return (Value){.num = n};
+}
+
+void yyerror(Node** tree, char* msg) {
+    fprintf(stderr, "%s at %d:%d\n", msg, lineno, prevcolno);
+}
+
+int parse_file(FILE* source, Node** tree) {
+    yyin = source;
+    return yyparse(tree);
+}
